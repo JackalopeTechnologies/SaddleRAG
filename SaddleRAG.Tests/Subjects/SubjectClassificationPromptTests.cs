@@ -5,6 +5,7 @@
 using System.Text.Json;
 using SaddleRAG.Core.Models;
 using SaddleRAG.Ingestion.Classification;
+using SaddleRAG.Ingestion.Embedding;
 using SaddleRAG.Ingestion.Subjects;
 
 namespace SaddleRAG.Tests.Subjects;
@@ -87,6 +88,46 @@ public sealed class SubjectClassificationPromptTests
         Assert.DoesNotContain("existingConcepts", prompt, StringComparison.Ordinal);
         Assert.Contains("Copy only their keys", instructions, StringComparison.Ordinal);
         Assert.DoesNotContain("existing-id-or-null", prompt, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("Subject evidence is limited to 6 entries.")]
+    [InlineData("Invalid source-6. Allowed keys are source-1 through source-5.")]
+    public void Phi3CatalogRetryAsksForOneKeyAndPreservesTheEntireEvidenceBlock(string reason)
+    {
+        var settings = new OnnxSettings();
+        using var generator = new OnnxClassifierGenerator("model", settings.GetActiveClassifierModel(), null, settings);
+        string initial = SubjectCatalogPrompt.Build(SubjectTestData.Descriptor());
+        string feedback = SubjectResponseGenerator.RetryInstruction + reason + "\n\n";
+        string retry = feedback + initial;
+
+        Assert.Same(initial, generator.PreparePrompt(initial));
+        Assert.Contains("1 to 6 distinct keys", initial, StringComparison.Ordinal);
+        Assert.True(ClassifierPromptEvidence.TrySplit(initial, out _, out string original, out string end));
+        string corrected = generator.PreparePrompt(retry);
+        Assert.StartsWith(feedback, corrected, StringComparison.Ordinal);
+        Assert.True(ClassifierPromptEvidence.TrySplit(corrected, out string instructions,
+                                                      out string evidence, out string suffix));
+        Assert.Contains("exactly ONE key", instructions, StringComparison.Ordinal);
+        Assert.DoesNotContain("1 to 6 distinct keys", instructions, StringComparison.Ordinal);
+        Assert.Equal(original, evidence);
+        Assert.Equal(end, suffix);
+        Assert.Equal(1400, generator.GetPromptTokenBudget(corrected));
+    }
+
+    [Fact]
+    public void OtherModelsAndAssignmentPromptsKeepTheirOriginalRetryInstructions()
+    {
+        var settings = new OnnxSettings();
+        using var phi = new OnnxClassifierGenerator("model", settings.GetActiveClassifierModel(), null, settings);
+        using var other = new OnnxClassifierGenerator("model", new ClassifierModelEntry(), null, settings);
+        SubjectDescriptor descriptor = SubjectTestData.Descriptor();
+        string catalog = SubjectResponseGenerator.RetryInstruction + SubjectCatalogPrompt.Build(descriptor);
+        string assignment = SubjectResponseGenerator.RetryInstruction +
+                            SubjectClassificationPrompt.Build(descriptor, SubjectTestData.Catalog());
+
+        Assert.Same(catalog, other.PreparePrompt(catalog));
+        Assert.Same(assignment, phi.PreparePrompt(assignment));
     }
 
     [Fact]
