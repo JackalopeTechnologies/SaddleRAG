@@ -115,8 +115,17 @@ public sealed class DocumentIntakeService : IDocumentIntake, IDocumentIntakeFing
         var document = parser.ParseDocument(html);
         RemoveBoilerplate(document);
 
-        IElement? container = SelectContentContainer(document);
+        // MadCap marks the topic explicitly. Even a one-line specification is
+        // authoritative here. Falling back to the body can index hidden font
+        // downloads and navigation links alongside the actual specification.
+        IElement? topic = document.QuerySelector(MadCapTopicSelector);
+        IElement? container = topic ?? SelectContentContainer(document);
+        if (topic != null)
+            PreserveTopicDiagrams(document, topic);
+
         var extracted = container == null ? string.Empty : ExtractVisibleHtml(container);
+        if (topic != null && string.IsNullOrWhiteSpace(extracted) && !string.IsNullOrWhiteSpace(document.Title))
+            extracted = MarkdownHeadingPrefix + document.Title.Trim();
         var normalized = NormalizeLineEndings(extracted).Trim();
         DocumentIntakeResult result;
         if (string.IsNullOrWhiteSpace(normalized))
@@ -136,6 +145,38 @@ public sealed class DocumentIntakeService : IDocumentIntake, IDocumentIntakeFing
         }
 
         return result;
+    }
+
+    // Some MadCap topics consist of a diagram and at most a heading or list.
+    // Keep the author's alternative text or, without explanatory prose, the
+    // local diagram reference. Do not fetch images or include disclosure icons.
+    private static void PreserveTopicDiagrams(IDocument document, IElement topic)
+    {
+        IElement[] diagrams = topic.QuerySelectorAll(MadCapDiagramSelector).ToArray();
+        if (diagrams.Length > 0)
+        {
+            bool hasProse = topic.QuerySelectorAll(TopicProseSelector)
+                                 .Any(element => !string.IsNullOrWhiteSpace(element.TextContent));
+            foreach(IElement image in diagrams)
+            {
+                string? description = DescribeDiagram(image, hasProse);
+                if (!string.IsNullOrEmpty(description))
+                    image.Parent?.ReplaceChild(document.CreateTextNode($" {description} "), image);
+            }
+        }
+    }
+
+    private static string? DescribeDiagram(IElement image, bool hasProse)
+    {
+        string? description = image.GetAttribute(ImageAltAttribute)?.Trim();
+        if (!hasProse && string.IsNullOrEmpty(description))
+        {
+            string? source = image.GetAttribute(ImageSourceAttribute)?.Trim();
+            if (Uri.TryCreate(source, UriKind.Relative, out _) && !source.StartsWith(NetworkPathPrefix, StringComparison.Ordinal))
+                description = source;
+        }
+
+        return description;
     }
 
     // Strips chrome and boilerplate-widget subtrees so a landmark-free page cannot leave nav,
@@ -619,6 +660,12 @@ public sealed class DocumentIntakeService : IDocumentIntake, IDocumentIntakeFing
     private const string RemovableHtmlSelector =
         "script, style, noscript, nav, footer, aside, [role=navigation], [role=contentinfo], [role=dialog]";
     private const string HtmlContentSelector = "h1, h2, h3, h4, h5, h6, p, li, pre, code, table";
+    private const string MadCapTopicSelector = "#mc-main-content[role=main]";
+    private const string MadCapDiagramSelector = "img.MCPopupThumbnail";
+    private const string ImageAltAttribute = "alt";
+    private const string ImageSourceAttribute = "src";
+    private const string NetworkPathPrefix = "//";
+    private const string TopicProseSelector = "p, pre, code, table";
     private const string ContentCandidateSelector = "main, article, section, div";
     private const string AllElementsSelector = "*";
     private const string LinkSelector = "a[href]";
@@ -639,7 +686,7 @@ public sealed class DocumentIntakeService : IDocumentIntake, IDocumentIntakeFing
     private const string ExtractorVersion = "1";
     private const string ConfigurationSchema = "saddlerag-document-extraction-v1";
     private const string LocalExtractionContract = "strict-text;lf;markdown-title;json-sections-v1";
-    private const string HtmlExtractionContract = "anglesharp;dominant-content;boilerplate-stripped;json-sections-v1";
+    private const string HtmlExtractionContract = "anglesharp;madcap-topic-v1;dominant-content;boilerplate-stripped;json-sections-v1";
     private const string DoclingExtractionContract =
         "serve-v1;markdown+json+text;ocr=true;table=accurate;pipeline=standard;images=placeholder;enrichment=false;abort=false;mapper=v1";
     private const string UnsupportedExtractionContract = "unsupported";
