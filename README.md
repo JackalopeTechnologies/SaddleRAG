@@ -575,6 +575,26 @@ files), stop the SaddleRAG service first, or set `MongoDB:AutoRestart:Enabled` t
 The monitor Configuration page shows whether automatic restart is on and the
 service name.
 
+### Native Phi-3 input limits
+
+The native Phi-3 mini 4K classifier counts the complete input with its own
+tokenizer, including the system message, chat formatting, instructions and
+any retry feedback. Configure these positive integers in the `Onnx` section
+of `appsettings.json` before startup.
+
+| Setting | Default | Applies to |
+|---|---|---|
+| `Phi3MaxInputTokens` | 2000 | First request |
+| `Phi3MaxRetryInputTokens` | 1400 | Single subject retry, at most the first limit |
+
+These limits leave room for the configured answer (256 tokens by default)
+within the model context. Requests that fit are unchanged. For an oversized
+subject request, SaddleRAG keeps the title, path, headings, contents and
+summary, omitting the additional section samples used to build that summary.
+If needed, it removes complete sources from the end, preserving their original
+keys. If the instructions and even one source cannot fit, labeling fails.
+The limits leave the indexed document and other models unchanged.
+
 ### Ollama Settings
 
 New installations select the Ollama classifier. Use `set_active_classifier_model`

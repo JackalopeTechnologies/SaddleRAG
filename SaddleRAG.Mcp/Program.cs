@@ -335,7 +335,8 @@ builder.Services.AddSingleton<OnnxClassifierGenerator>(sp =>
     }
 
     string modelFolder = Path.Combine(onnxSettings.ModelsDir, entry.Name);
-    return new OnnxClassifierGenerator(modelFolder, entry, sp.GetRequiredService<ILogger<OnnxClassifierGenerator>>());
+    return new OnnxClassifierGenerator(modelFolder, entry,
+                                       sp.GetRequiredService<ILogger<OnnxClassifierGenerator>>(), onnxSettings);
 });
 
 // SerializedClassifierGenerator: onnxruntime-genai Generator creation over a

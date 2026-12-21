@@ -5,6 +5,7 @@
 
 #region Usings
 
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Options;
 using SaddleRAG.Core.Models;
 using SaddleRAG.Ingestion.Embedding;
@@ -66,6 +67,44 @@ public sealed class OnnxSettingsClassifierRegistryTests
     #endregion
 
     #region OnnxSettingsValidator classifier tests
+
+    [Fact]
+    public void Phi3LimitsBindIndependentlyOfTheModelRegistry()
+    {
+        var configuration = new ConfigurationBuilder()
+                            .AddInMemoryCollection(new Dictionary<string, string?>
+                                                       {
+                                                           ["Onnx:Phi3MaxInputTokens"] = "1850",
+                                                           ["Onnx:Phi3MaxRetryInputTokens"] = "1150"
+                                                       })
+                            .Build();
+
+        var settings = configuration.GetSection(OnnxSettings.SectionName).Get<OnnxSettings>();
+
+        Assert.NotNull(settings);
+        Assert.Equal(1850, settings.Phi3MaxInputTokens);
+        Assert.Equal(1150, settings.Phi3MaxRetryInputTokens);
+        Assert.Equal(OnnxSettings.Phi3MiniDirectMlName, settings.GetActiveClassifierModel().Name);
+    }
+
+    [Theory]
+    [InlineData(0, 1, "Phi3MaxInputTokens")]
+    [InlineData(2000, 0, "Phi3MaxRetryInputTokens")]
+    [InlineData(1500, 1501, "Phi3MaxRetryInputTokens")]
+    public void ValidatorRejectsInvalidPhi3Limits(int initial, int retry, string invalidField)
+    {
+        var settings = new OnnxSettings
+                           {
+                               Enabled = true,
+                               Phi3MaxInputTokens = initial,
+                               Phi3MaxRetryInputTokens = retry
+                           };
+
+        ValidateOptionsResult result = new OnnxSettingsValidator().Validate(name: null, settings);
+
+        Assert.True(result.Failed);
+        Assert.Contains(invalidField, result.FailureMessage, StringComparison.Ordinal);
+    }
 
     [Fact]
     public void ValidatorRejectsActiveClassifierModelNotInRegistry()

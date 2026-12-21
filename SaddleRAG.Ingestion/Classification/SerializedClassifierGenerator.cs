@@ -17,7 +17,7 @@ namespace SaddleRAG.Ingestion.Classification;
 ///     decorator; classification throughput against a single local model is
 ///     effectively serial anyway, so the semaphore costs nothing in practice.
 /// </summary>
-public sealed class SerializedClassifierGenerator : IClassifierGenerator, IDisposable
+public sealed class SerializedClassifierGenerator : IClassifierGenerator, ISubjectPromptGenerator, IDisposable
 {
     /// <summary>
     ///     Wraps <paramref name="inner" /> so its <see cref="GenerateAsync" />
@@ -38,9 +38,25 @@ public sealed class SerializedClassifierGenerator : IClassifierGenerator, IDispo
     public string ModelId => mInner.ModelId;
 
     /// <inheritdoc />
-    public async Task<string> GenerateAsync(string prompt, CancellationToken ct = default)
+    public Task<string> GenerateAsync(string prompt, CancellationToken ct = default)
     {
         ArgumentException.ThrowIfNullOrEmpty(prompt);
+        return GenerateSerializedAsync(() => mInner.GenerateAsync(prompt, ct), ct);
+    }
+
+    Task<string> ISubjectPromptGenerator.GenerateSubjectAsync(string prompt, System.Text.Json.JsonElement schema,
+                                                             int summarySourceCount, CancellationToken ct)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(prompt);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(summarySourceCount);
+        Task<string> result = mInner is ISubjectPromptGenerator bounded
+                                  ? GenerateSerializedAsync(() => bounded.GenerateSubjectAsync(prompt, schema, summarySourceCount, ct), ct)
+                                  : GenerateAsync(prompt, ct);
+        return result;
+    }
+
+    private async Task<string> GenerateSerializedAsync(Func<Task<string>> generate, CancellationToken ct)
+    {
         ObjectDisposedException.ThrowIf(mDisposed, this);
 
         await mGenerateLock.WaitAsync(ct);
@@ -49,7 +65,7 @@ public sealed class SerializedClassifierGenerator : IClassifierGenerator, IDispo
 
         try
         {
-            res = await mInner.GenerateAsync(prompt, ct);
+            res = await generate();
         }
         finally
         {

@@ -36,15 +36,16 @@ RUN grep -Fq "\"SaddleRAG.Mcp/${VERSION}\"" /app/publish/SaddleRAG.Mcp.deps.json
 # ── Stage 2: CUDA runtime ────────────────────────────────────────────────────
 FROM nvidia/cuda:13.0.3-cudnn-runtime-ubuntu24.04 AS runtime
 
-# Playwright / Chromium system dependencies + PowerShell (for playwright.ps1).
+# Playwright / Chromium and PowerShell runtime dependencies.
 # libgomp1 — OpenMP required by ORT CUDA execution provider.
 # libasound2t64 (not libasound2) — Ubuntu Noble's time_t64 transition.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
         curl \
-        wget \
-        gnupg \
-        apt-transport-https \
+        ca-certificates \
+        libgssapi-krb5-2 \
+        libicu74 \
+        libssl3t64 \
         libgomp1 \
         libatk1.0-0 \
         libatk-bridge2.0-0 \
@@ -62,12 +63,17 @@ RUN apt-get update \
         libasound2t64 \
         xvfb \
         fonts-liberation \
-    && wget -q https://packages.microsoft.com/config/ubuntu/24.04/packages-microsoft-prod.deb -O /tmp/packages-microsoft-prod.deb \
-    && dpkg -i /tmp/packages-microsoft-prod.deb \
-    && rm /tmp/packages-microsoft-prod.deb \
-    && apt-get update \
-    && apt-get install -y --no-install-recommends powershell \
     && rm -rf /var/lib/apt/lists/*
+
+# Use the PowerShell tool already shipped by the .NET SDK for both the
+# build-time install and the service's missing-browser recovery path.
+# The CUDA base has no shared .NET host. Copy only the tool's runtime.
+COPY --from=build /usr/share/dotnet/host /usr/share/dotnet/host
+COPY --from=build /usr/share/dotnet/shared/Microsoft.NETCore.App /usr/share/dotnet/shared/Microsoft.NETCore.App
+COPY --from=build /usr/share/dotnet/dotnet /usr/share/dotnet/dotnet
+ENV DOTNET_ROOT=/usr/share/dotnet
+COPY --from=build /usr/share/powershell /usr/share/powershell
+ENV PATH="/usr/share/powershell:${PATH}"
 
 WORKDIR /app
 COPY --from=build /app/publish .

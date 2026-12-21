@@ -30,23 +30,28 @@ internal static class SubjectResponseGenerator
         string prompt,
         Func<TResponse, TResult> validate,
         CancellationToken ct = default,
-        JsonElement? responseSchema = null)
+        JsonElement? responseSchema = null,
+        SubjectDescriptor? descriptor = null)
     {
         ArgumentNullException.ThrowIfNull(generator);
         ArgumentException.ThrowIfNullOrEmpty(prompt);
         ArgumentNullException.ThrowIfNull(validate);
 
+        int summarySourceCount = 0;
+        if (descriptor != null && descriptor.Summary.Length > 0 && generator is ISubjectPromptGenerator)
+            summarySourceCount = SubjectEvidence.Sources(descriptor with { StratifiedSections = [] }).Count;
+
         TResult result;
         try
         {
-            string response = await GenerateReplyAsync(generator, prompt, responseSchema, ct);
+            string response = await GenerateReplyAsync(generator, prompt, responseSchema, summarySourceCount, ct);
             TResponse parsed = SubjectJson.Deserialize<TResponse>(response);
             result = validate(parsed);
         }
         catch(InvalidDataException ex)
         {
             string retryPrompt = string.Concat(RetryInstruction, ValidationFailurePrefix, ex.Message, RetryPromptSeparator, prompt);
-            string response = await GenerateReplyAsync(generator, retryPrompt, responseSchema, ct);
+            string response = await GenerateReplyAsync(generator, retryPrompt, responseSchema, summarySourceCount, ct);
             TResponse parsed = DeserializeCapturingRaw<TResponse>(response);
             result = validate(parsed);
         }
@@ -57,10 +62,16 @@ internal static class SubjectResponseGenerator
     private static Task<string> GenerateReplyAsync(IClassifierTextGenerator generator,
                                                     string prompt,
                                                     JsonElement? responseSchema,
+                                                    int summarySourceCount,
                                                     CancellationToken ct) =>
-        responseSchema.HasValue && generator is IStructuredClassifierTextGenerator structured
-            ? structured.GenerateAsync(prompt, responseSchema.Value, ct)
-            : generator.GenerateAsync(prompt, ct);
+        (generator, responseSchema) switch
+        {
+            (ISubjectPromptGenerator bounded, JsonElement schema) when summarySourceCount > 0 =>
+                bounded.GenerateSubjectAsync(prompt, schema, summarySourceCount, ct),
+            (IStructuredClassifierTextGenerator structured, JsonElement schema) =>
+                structured.GenerateAsync(prompt, schema, ct),
+            _ => generator.GenerateAsync(prompt, ct)
+        };
 
     /// <summary>
     ///     Parses the terminal reply, converting an unparseable result into a

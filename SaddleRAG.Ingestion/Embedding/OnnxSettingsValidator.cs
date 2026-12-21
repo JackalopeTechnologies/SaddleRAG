@@ -92,6 +92,11 @@ public class OnnxSettingsValidator : IValidateOptions<OnnxSettings>
 
     private static void CollectClassifierFailures(OnnxSettings options, List<string> failures)
     {
+        if (options.Phi3MaxInputTokens <= 0)
+            failures.Add(Phi3InputTokensMessage);
+        if (options.Phi3MaxRetryInputTokens <= 0 || options.Phi3MaxRetryInputTokens > options.Phi3MaxInputTokens)
+            failures.Add(Phi3RetryInputTokensMessage);
+
         foreach(var entry in options.ClassifierModels)
         {
             if (string.IsNullOrEmpty(entry.Name))
@@ -224,6 +229,9 @@ public class OnnxSettingsValidator : IValidateOptions<OnnxSettings>
     private const string EmbeddingMaxSequenceLengthFormat = "Onnx embedding entry '{0}' has MaxSequenceLength={1}. Must be > 0; OnnxEmbeddingProvider's Math.Min(tokenIds.Count, MaxSequenceLength) would silently zero out every embedding otherwise.";
     private const string ActiveEmbeddingDoesNotResolveFormat = "Onnx.ActiveEmbeddingModel='{0}' does not match any entry in EmbeddingModels (registered names: [{1}]). Either leave it unset (first entry becomes the default) or set it to a registered name.";
     private const string ActiveRerankerDoesNotResolveFormat = "Onnx.ActiveRerankerModel='{0}' does not match any entry in RerankerModels and is not the '{1}' sentinel (registered names: [{2}]). Either leave it unset (first entry becomes the default), set it to a registered name, or set it to '{1}' to disable reranking.";
+    private const string Phi3InputTokensMessage = "Onnx.Phi3MaxInputTokens must be greater than zero.";
+    private const string Phi3RetryInputTokensMessage =
+        "Onnx.Phi3MaxRetryInputTokens must be greater than zero and at most Onnx.Phi3MaxInputTokens.";
     private const string ClassifierRegistryLabel = "ClassifierModels";
     private const string ClassifierMissingModelFolderFormat = "Onnx classifier entry '{0}' has no ModelFolder; the downloader needs the provider-specific subfolder path within the HuggingFace repo.";
     private const string ClassifierContextLengthFormat =

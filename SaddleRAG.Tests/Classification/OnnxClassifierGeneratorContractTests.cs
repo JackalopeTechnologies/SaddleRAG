@@ -6,6 +6,8 @@
 using System.Text;
 using SaddleRAG.Core.Models;
 using SaddleRAG.Ingestion.Classification;
+using SaddleRAG.Ingestion.Embedding;
+using SaddleRAG.Ingestion.Subjects;
 
 namespace SaddleRAG.Tests.Classification;
 
@@ -32,10 +34,53 @@ public sealed class OnnxClassifierGeneratorContractTests
                             MaxOutputTokens = 512
                         };
 
-        int result = OnnxClassifierGenerator.GetPromptTokenBudget(entry);
+        using var generator = new OnnxClassifierGenerator("model", entry);
+        int result = generator.GetPromptTokenBudget("Classify this document.");
 
         Assert.Equal(3584, result);
+        Assert.Equal(result, generator.GetPromptTokenBudget(SubjectResponseGenerator.RetryInstruction));
         Assert.Equal(entry.MaxContextLength, result + entry.MaxOutputTokens);
+    }
+
+    [Fact]
+    public void Phi3VariantsLimitOnlyTheApplicationRetryToTheSmallerBudget()
+    {
+        const string prompt = "Classify this document.";
+        foreach(ClassifierModelEntry entry in new OnnxSettings().ClassifierModels)
+        {
+            using var generator = new OnnxClassifierGenerator("model", entry);
+
+            Assert.Equal(2000, generator.GetPromptTokenBudget(prompt + SubjectResponseGenerator.RetryInstruction));
+            Assert.Equal(1400, generator.GetPromptTokenBudget(SubjectResponseGenerator.RetryInstruction + prompt));
+        }
+    }
+
+    [Theory]
+    [InlineData(4096, 256, 1850, 1150)]
+    [InlineData(2048, 512, 1536, 1150)]
+    [InlineData(2048, 1024, 1024, 1024)]
+    public void Phi3InputLimitsAlsoReserveTheFullOutputBudget(int context, int output, int initial, int retry)
+    {
+        var settings = new OnnxSettings { Phi3MaxInputTokens = 1850, Phi3MaxRetryInputTokens = 1150 };
+        ClassifierModelEntry entry = settings.GetActiveClassifierModel();
+        entry.MaxContextLength = context;
+        entry.MaxOutputTokens = output;
+        using var generator = new OnnxClassifierGenerator("model", entry, null, settings);
+
+        Assert.Equal(initial, generator.GetPromptTokenBudget("Classify this document."));
+        Assert.Equal(retry, generator.GetPromptTokenBudget(SubjectResponseGenerator.RetryInstruction));
+    }
+
+    [Theory]
+    [InlineData(0, 1)]
+    [InlineData(2000, 0)]
+    [InlineData(1200, 1400)]
+    public void DirectConstructionRejectsInvalidPhi3LimitsBeforeLoadingTheModel(int initial, int retry)
+    {
+        var settings = new OnnxSettings { Phi3MaxInputTokens = initial, Phi3MaxRetryInputTokens = retry };
+
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            new OnnxClassifierGenerator("model", settings.GetActiveClassifierModel(), null, settings));
     }
 
     [Fact]

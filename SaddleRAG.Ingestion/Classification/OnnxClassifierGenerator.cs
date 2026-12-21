@@ -11,6 +11,7 @@ using Microsoft.Extensions.Logging;
 using Microsoft.ML.OnnxRuntimeGenAI;
 using SaddleRAG.Core.Models;
 using SaddleRAG.Ingestion.Embedding;
+using SaddleRAG.Ingestion.Subjects;
 
 #endregion
 
@@ -32,7 +33,7 @@ namespace SaddleRAG.Ingestion.Classification;
 ///     overlap (issue #135). Composition roots must wrap this class in
 ///     <see cref="SerializedClassifierGenerator" />.
 /// </summary>
-public sealed class OnnxClassifierGenerator : IClassifierGenerator, IDisposable
+public sealed class OnnxClassifierGenerator : IClassifierGenerator, ISubjectPromptGenerator, IDisposable
 {
     /// <summary>
     ///     Binds <paramref name="modelFolder" /> and the generation parameters
@@ -53,10 +54,27 @@ public sealed class OnnxClassifierGenerator : IClassifierGenerator, IDisposable
 
     /// <summary>Uses application logging for native model diagnostics when provided.</summary>
     public OnnxClassifierGenerator(string modelFolder, ClassifierModelEntry entry, ILogger? logger)
+        : this(modelFolder, entry, logger, new OnnxSettings())
+    {
+    }
+
+    /// <summary>Uses the configured Phi-3 input limits for the matching native model variants.</summary>
+    public OnnxClassifierGenerator(string modelFolder, ClassifierModelEntry entry, ILogger? logger, OnnxSettings settings)
     {
         ArgumentException.ThrowIfNullOrEmpty(modelFolder);
         ArgumentNullException.ThrowIfNull(entry);
+        ArgumentNullException.ThrowIfNull(settings);
         ValidateEntry(entry);
+
+        mIsPhi3 = string.Equals(entry.RepoId, OnnxSettings.Phi3MiniRepoId, StringComparison.OrdinalIgnoreCase);
+        if (mIsPhi3)
+        {
+            ArgumentOutOfRangeException.ThrowIfNegativeOrZero(settings.Phi3MaxInputTokens);
+            ArgumentOutOfRangeException.ThrowIfNegativeOrZero(settings.Phi3MaxRetryInputTokens);
+            ArgumentOutOfRangeException.ThrowIfGreaterThan(settings.Phi3MaxRetryInputTokens, settings.Phi3MaxInputTokens);
+            mMaxInputTokens = settings.Phi3MaxInputTokens;
+            mMaxRetryInputTokens = settings.Phi3MaxRetryInputTokens;
+        }
 
         mModelFolder = modelFolder;
         mEntry = entry;
@@ -66,6 +84,9 @@ public sealed class OnnxClassifierGenerator : IClassifierGenerator, IDisposable
     private readonly string mModelFolder;
     private readonly ClassifierModelEntry mEntry;
     private readonly ILogger? mLogger;
+    private readonly bool mIsPhi3;
+    private readonly int mMaxInputTokens;
+    private readonly int mMaxRetryInputTokens;
     private readonly Lock mLoadLock = new();
     private Model? mModel;
     private Tokenizer? mTokenizer;
@@ -151,24 +172,38 @@ public sealed class OnnxClassifierGenerator : IClassifierGenerator, IDisposable
         ArgumentException.ThrowIfNullOrEmpty(prompt);
         ObjectDisposedException.ThrowIf(mDisposed, this);
 
-        return Task.Run(() => Generate(prompt, ct), ct);
+        return Task.Run(() => Generate(prompt, int.MaxValue, ct), ct);
     }
 
-    private string Generate(string prompt, CancellationToken ct)
+    Task<string> ISubjectPromptGenerator.GenerateSubjectAsync(string prompt, JsonElement schema,
+                                                             int summarySourceCount, CancellationToken ct)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(prompt);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(summarySourceCount);
+        ObjectDisposedException.ThrowIf(mDisposed, this);
+        return Task.Run(() => Generate(prompt, summarySourceCount, ct), ct);
+    }
+
+    private string Generate(string prompt, int summarySourceCount, CancellationToken ct)
     {
         (Model model, Tokenizer tokenizer) = LoadOrGet();
-        int promptTokenBudget = GetPromptTokenBudget(mEntry);
+        int promptTokenBudget = GetPromptTokenBudget(prompt);
         string boundedPrompt = FitPromptToTokenBudget(
                                    prompt,
                                    promptTokenBudget,
                                    candidate => CountChatTokens(tokenizer, candidate),
                                    (candidate, tokenCount) => TakePromptTokens(tokenizer,
                                                                                 candidate,
-                                                                                tokenCount));
+                                                                                tokenCount),
+                                   mIsPhi3,
+                                   summarySourceCount);
         string templated = BuildChatPrompt(boundedPrompt);
 
         using var sequences = tokenizer.Encode(templated);
         int promptTokens = sequences[FirstSequence].Length;
+        if (promptTokens > promptTokenBudget)
+            throw new InvalidOperationException(PromptBudgetExceededMessage);
+        mLogger?.LogDebug(PromptTokenLog, promptTokens, promptTokenBudget, mEntry.MaxOutputTokens);
         int maxLength = promptTokens + mEntry.MaxOutputTokens;
 
         using var generatorParams = new GeneratorParams(model);
@@ -316,27 +351,28 @@ public sealed class OnnxClassifierGenerator : IClassifierGenerator, IDisposable
         return result;
     }
 
-    /// <summary>
-    ///     Returns the input-token allowance remaining after reserving every
-    ///     configured output token.
-    /// </summary>
-    internal static int GetPromptTokenBudget(ClassifierModelEntry entry)
+    /// <summary>Count the entire chat input separately from the reserved output space.</summary>
+    internal int GetPromptTokenBudget(string prompt)
     {
-        ArgumentNullException.ThrowIfNull(entry);
-        int result = entry.MaxContextLength - entry.MaxOutputTokens;
+        ArgumentException.ThrowIfNullOrEmpty(prompt);
+        int result = mEntry.MaxContextLength - mEntry.MaxOutputTokens;
+        if (mIsPhi3)
+        {
+            // Only the application-generated prefix identifies a retry. Document text is untrusted.
+            bool retry = prompt.StartsWith(SubjectResponseGenerator.RetryInstruction, StringComparison.Ordinal);
+            result = Math.Min(result, retry ? mMaxRetryInputTokens : mMaxInputTokens);
+        }
+
         return result;
     }
 
-    /// <summary>
-    ///     Retains the largest tokenizer-decoded prompt prefix that fits the
-    ///     model after adding the complete truncation notice and chat framing.
-    ///     Subject descriptors are bounded before this point; this is the
-    ///     deterministic last-resort guard for model-context safety.
-    /// </summary>
+    /// <summary>Fit evidence without changing the framing or the subject instructions.</summary>
     internal static string FitPromptToTokenBudget(string prompt,
                                                   int maxPromptTokens,
                                                   Func<string, int> countChatTokens,
-                                                  Func<string, int, string> takePromptTokens)
+                                                  Func<string, int, string> takePromptTokens,
+                                                  bool preserveSourceKeys = false,
+                                                  int summarySourceCount = int.MaxValue)
     {
         ArgumentException.ThrowIfNullOrEmpty(prompt);
         if (maxPromptTokens <= 0)
@@ -351,17 +387,14 @@ public sealed class OnnxClassifierGenerator : IClassifierGenerator, IDisposable
                                                                             out string prefix,
                                                                             out string evidence,
                                                                             out string suffix);
-            result = hasStructuredEvidence
-                         ? FitStructuredPromptToTokenBudget(prefix,
-                                                            evidence,
-                                                            suffix,
-                                                            maxPromptTokens,
-                                                            countChatTokens,
-                                                            takePromptTokens)
-                         : FitUnstructuredPromptToTokenBudget(prompt,
-                                                              maxPromptTokens,
-                                                              countChatTokens,
-                                                              takePromptTokens);
+            result = (hasStructuredEvidence, preserveSourceKeys) switch
+            {
+                (true, true) => ClassifierPromptEvidence.FitSources(prefix, evidence, suffix,
+                                                                   maxPromptTokens, countChatTokens, summarySourceCount),
+                (true, false) => FitStructuredPromptToTokenBudget(prefix, evidence, suffix,
+                                                                 maxPromptTokens, countChatTokens, takePromptTokens),
+                _ => FitUnstructuredPromptToTokenBudget(prompt, maxPromptTokens, countChatTokens, takePromptTokens)
+            };
         }
 
         return result;
@@ -483,6 +516,9 @@ public sealed class OnnxClassifierGenerator : IClassifierGenerator, IDisposable
     private const string OutputTokenMessage =
         "The classifier output-token count must be greater than zero and smaller than its context length.";
     private const string StopTokenMessage = "The classifier stop token cannot be empty.";
+    private const string PromptTokenLog =
+        "Classifier input uses {InputTokens} of {InputBudget} tokens with {OutputTokens} reserved for output.";
+    private const string PromptBudgetExceededMessage = "The encoded classifier input exceeds the configured limit.";
     private const string PromptBudgetTooSmallMessage =
         "The classifier prompt-token budget cannot contain the required chat framing and truncation notice.";
 

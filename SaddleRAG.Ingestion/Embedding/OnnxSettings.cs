@@ -128,6 +128,15 @@ public class OnnxSettings
     public string ActiveClassifierModel { get; set; } = string.Empty;
 
     /// <summary>
+    ///     Maximum Phi-3 input including chat framing, instructions and evidence.
+    ///     The configured output allowance is reserved separately.
+    /// </summary>
+    public int Phi3MaxInputTokens { get; set; } = DefaultPhi3MaxInputTokens;
+
+    /// <summary>Maximum Phi-3 input on a subject retry, including the validation feedback.</summary>
+    public int Phi3MaxRetryInputTokens { get; set; } = DefaultPhi3MaxRetryInputTokens;
+
+    /// <summary>
     ///     Ordered registry of classifier model entries. <strong>First entry
     ///     is the default</strong> when <see cref="ActiveClassifierModel" /> is
     ///     unset. Each entry represents one provider variant (DirectML, CUDA,
@@ -189,6 +198,10 @@ public class OnnxSettings
     public const string DefaultGraphOptimizationLevel = nameof(OnnxGraphOptimizationLevel.Basic);
 
     public const int DefaultRerankBatchSize = 64;
+
+    // Long technical manuals produced incoherent Phi-3 replies well within its 4K context.
+    public const int DefaultPhi3MaxInputTokens = 2000;
+    public const int DefaultPhi3MaxRetryInputTokens = 1400;
 
     /// <summary>
     ///     CPU execution provider sentinel string. Kept as a string constant

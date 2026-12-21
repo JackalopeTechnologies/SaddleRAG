@@ -25,7 +25,7 @@ namespace SaddleRAG.Ingestion.Classification;
 ///     <see cref="IClassifierGenerator" /> so the branching here is unit-testable
 ///     with a fake generator.
 /// </summary>
-public class OnnxLlmClassifier : ILlmClassifier, IClassifierTextGenerator
+public class OnnxLlmClassifier : ILlmClassifier, IClassifierTextGenerator, ISubjectPromptGenerator
 {
     public OnnxLlmClassifier(IClassifierGenerator generator,
                              ILogger<OnnxLlmClassifier> logger)
@@ -98,4 +98,14 @@ public class OnnxLlmClassifier : ILlmClassifier, IClassifierTextGenerator
         return mGenerator.GenerateAsync(prompt, ct);
     }
 
+    Task<string> ISubjectPromptGenerator.GenerateSubjectAsync(string prompt, System.Text.Json.JsonElement schema,
+                                                             int summarySourceCount, CancellationToken ct)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(prompt);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(summarySourceCount);
+        Task<string> result = mGenerator is ISubjectPromptGenerator bounded
+                                  ? bounded.GenerateSubjectAsync(prompt, schema, summarySourceCount, ct)
+                                  : mGenerator.GenerateAsync(prompt, ct);
+        return result;
+    }
 }

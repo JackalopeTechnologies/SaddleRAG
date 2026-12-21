@@ -3,10 +3,12 @@
 // SPDX-License-Identifier: MIT
 // Licensed under the MIT License. See the LICENSE file in the repo root.
 
+using System.Text.RegularExpressions;
+
 namespace SaddleRAG.Ingestion.Subjects;
 
 /// <summary>Validates that subject evidence quotes the current document rather than a catalog entry.</summary>
-internal static class SubjectEvidence
+internal static partial class SubjectEvidence
 {
     public static IReadOnlyDictionary<string, string> Sources(SubjectDescriptor descriptor)
     {
@@ -63,10 +65,31 @@ internal static class SubjectEvidence
             if (!uniqueEvidence.Add(normalized))
                 throw new InvalidDataException("Subject evidence entries must be unique.");
             if (!normalizedFields.Any(field => field.Contains(normalized, StringComparison.OrdinalIgnoreCase)))
-                throw new InvalidDataException("Subject evidence must quote text from the current document descriptor. Do not paraphrase or quote catalog descriptions.");
+                throw new InvalidDataException(EvidenceCorrection(normalized, sources.Keys));
             evidence.Add(normalized);
         }
 
         return evidence;
     }
+
+    private static string EvidenceCorrection(string value, IEnumerable<string> keys)
+    {
+        // This message goes into the retry prompt. Never turn free-form model output into instructions.
+        string correction = UnsupportedQuotation;
+        if (SourceKeyPattern().IsMatch(value))
+        {
+            correction = $"You returned an invalid evidence key \"{value}\". " +
+                         $"The only valid evidence keys for this document are {SubjectJson.Serialize(keys)}. " +
+                         ExactKeyInstruction;
+        }
+        return correction;
+    }
+
+    private const string UnsupportedQuotation =
+        "Subject evidence must quote text from the current document descriptor. Do not paraphrase or quote catalog descriptions.";
+    private const string ExactKeyInstruction =
+        "Copy supporting keys exactly, including the hyphen and digits. Do not change their spelling or punctuation.";
+
+    [GeneratedRegex(@"\Asource[-_ ]?[0-9]{1,3}\z", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex SourceKeyPattern();
 }
