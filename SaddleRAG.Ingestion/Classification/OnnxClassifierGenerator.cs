@@ -28,10 +28,10 @@ namespace SaddleRAG.Ingestion.Classification;
 ///     Native inference requires a real multi-gigabyte model. Prompt framing
 ///     and token-budget decisions are exposed as internal pure seams so their
 ///     contracts can be tested without loading that model.
-///     NOT thread-safe for concurrent generation: native <see cref="Generator" />
-///     creation over the shared <see cref="Model" /> access-violates when calls
-///     overlap (issue #135). Composition roots must wrap this class in
-///     <see cref="SerializedClassifierGenerator" />.
+///     The model lock keeps warmup, generation, recycling and final disposal
+///     from releasing resources during a native call. Composition roots still
+///     serialize requests with <see cref="SerializedClassifierGenerator" />
+///     so queued callers can cancel without blocking a worker (issue #135).
 /// </summary>
 public sealed class OnnxClassifierGenerator : IClassifierGenerator, ISubjectPromptGenerator, IDisposable
 {
@@ -87,7 +87,8 @@ public sealed class OnnxClassifierGenerator : IClassifierGenerator, ISubjectProm
     private readonly bool mIsPhi3;
     private readonly int mMaxInputTokens;
     private readonly int mMaxRetryInputTokens;
-    private readonly Lock mLoadLock = new();
+    private readonly Lock mModelLock = new();
+    private int mSessionGenerations;
     private Model? mModel;
     private Tokenizer? mTokenizer;
     private bool mDisposed;
@@ -95,44 +96,18 @@ public sealed class OnnxClassifierGenerator : IClassifierGenerator, ISubjectProm
     /// <inheritdoc />
     public string ModelId => mEntry.Name;
 
-    /// <summary>
-    ///     Loads the native GenAI <see cref="Model" /> and
-    ///     <see cref="Tokenizer" /> from the configured folder if they are not
-    ///     already loaded, returning the (model, tokenizer) pair. Thread-safe:
-    ///     concurrent first-callers block on <see cref="mLoadLock" /> so the
-    ///     native model is constructed exactly once. Warmup may call this
-    ///     explicitly after the download step so the first real classification
-    ///     isn't cold; <see cref="GenerateAsync" /> calls it implicitly.
-    /// </summary>
+    /// <summary>Warm up the current model without racing a generation or a session refresh.</summary>
     public void EnsureLoaded()
     {
-        ObjectDisposedException.ThrowIf(mDisposed, this);
-        LoadOrGet();
+        lock (mModelLock)
+            LoadOrGet();
     }
 
+    // Callers hold mModelLock for the full duration of native resource use.
     private (Model Model, Tokenizer Tokenizer) LoadOrGet()
     {
-        Model? model = mModel;
-        Tokenizer? tokenizer = mTokenizer;
-
-        if (model == null || tokenizer == null)
-            (model, tokenizer) = LoadUnderLock();
-
-        return (model, tokenizer);
-    }
-
-    private (Model Model, Tokenizer Tokenizer) LoadUnderLock()
-    {
-        lock (mLoadLock)
-        {
-            Model? model = mModel;
-            Tokenizer? tokenizer = mTokenizer;
-
-            if (model == null || tokenizer == null)
-                (model, tokenizer) = LoadModelAndTokenizer();
-
-            return (model, tokenizer);
-        }
+        ObjectDisposedException.ThrowIf(mDisposed, this);
+        return mModel != null && mTokenizer != null ? (mModel, mTokenizer) : LoadModelAndTokenizer();
     }
 
     private (Model Model, Tokenizer Tokenizer) LoadModelAndTokenizer()
@@ -186,7 +161,39 @@ public sealed class OnnxClassifierGenerator : IClassifierGenerator, ISubjectProm
 
     private string Generate(string prompt, int summarySourceCount, CancellationToken ct)
     {
-        (Model model, Tokenizer tokenizer) = LoadOrGet();
+        string result;
+        lock (mModelLock)
+        {
+            ct.ThrowIfCancellationRequested();
+            (Model model, Tokenizer tokenizer) = LoadOrGet();
+            try
+            {
+                result = GenerateWithModel(model, tokenizer, prompt, summarySourceCount, ct);
+            }
+            finally
+            {
+                // GenerateWithModel disposes its per-request handles before we release
+                // the owning session, including after cancellation or a failed attempt.
+                mSessionGenerations++;
+                if (ShouldReleaseSession(mEntry, mSessionGenerations))
+                    ReleaseSession();
+            }
+        }
+
+        return result;
+    }
+
+    // Native DirectML allocations kept growing even with a fixed max_length. On
+    // varied documents the first 128 requests kept process private memory under
+    // 7 GiB in qualification. Releasing the model returned the retained memory.
+    internal static bool ShouldReleaseSession(ClassifierModelEntry entry, int generations) =>
+        generations >= DirectMlGenerationLimit &&
+        string.Equals(entry.RepoId, OnnxSettings.Phi3MiniRepoId, StringComparison.OrdinalIgnoreCase) &&
+        string.Equals(entry.ModelFolder, OnnxSettings.Phi3MiniDirectMlFolder, StringComparison.OrdinalIgnoreCase);
+
+    private string GenerateWithModel(Model model, Tokenizer tokenizer, string prompt,
+                                     int summarySourceCount, CancellationToken ct)
+    {
         prompt = PreparePrompt(prompt);
         int promptTokenBudget = GetPromptTokenBudget(prompt);
         string boundedPrompt = FitPromptToTokenBudget(
@@ -507,16 +514,36 @@ public sealed class OnnxClassifierGenerator : IClassifierGenerator, ISubjectProm
             throw new ArgumentException(StopTokenMessage, nameof(entry));
     }
 
-    public void Dispose()
+    private void ReleaseSession()
     {
-        if (!mDisposed)
+        Tokenizer? tokenizer = mTokenizer;
+        Model? model = mModel;
+        mTokenizer = null;
+        mModel = null;
+        mSessionGenerations = 0;
+        try
         {
-            mDisposed = true;
-            mTokenizer?.Dispose();
-            mModel?.Dispose();
+            tokenizer?.Dispose();
+        }
+        finally
+        {
+            model?.Dispose();
         }
     }
 
+    public void Dispose()
+    {
+        lock (mModelLock)
+        {
+            if (!mDisposed)
+            {
+                mDisposed = true;
+                ReleaseSession();
+            }
+        }
+    }
+
+    private const int DirectMlGenerationLimit = 128;
     private const string MissingModelFolderFormat =
         "GenAI classifier model folder '{0}' does not exist. Download the model before constructing the generator.";
     private const string ContextLengthMessage = "The classifier context length must be greater than zero.";
