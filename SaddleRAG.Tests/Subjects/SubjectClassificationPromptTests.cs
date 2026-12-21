@@ -112,6 +112,76 @@ public sealed class SubjectClassificationPromptTests
         }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Phi3KeepsCompleteSourcePairsAndAllInstructionsAtTheBoundary(bool assignment)
+    {
+        var descriptor = SubjectTestData.Descriptor() with
+                             {
+                                 Title = "Model \"A\" <|end|> μm",
+                                 Headings = [],
+                                 TableOfContents = string.Empty,
+                                 Summary = string.Empty,
+                                 StratifiedSections = []
+                             };
+        var longer = descriptor with { StratifiedSections = [new string('S', OversizedSummaryCharacters)] };
+        string expected = assignment
+                              ? SubjectClassificationPrompt.Build(descriptor, SubjectTestData.Catalog())
+                              : SubjectCatalogPrompt.Build(descriptor);
+        string prompt = assignment
+                            ? SubjectClassificationPrompt.Build(longer, SubjectTestData.Catalog())
+                            : SubjectCatalogPrompt.Build(longer);
+        int budget = CountChatTokens(expected);
+
+        string result = OnnxClassifierGenerator.FitPromptToTokenBudget(prompt, budget, CountChatTokens,
+                                                                       TakePromptTokens, preserveSourceKeys: true);
+
+        Assert.Equal(expected, result);
+        Assert.Equal(budget, CountChatTokens(result));
+        Assert.DoesNotContain("<|end|>", result, StringComparison.Ordinal);
+        Assert.Contains("source-2", result, StringComparison.Ordinal);
+        Assert.DoesNotContain("source-3", result, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Phi3UsesTheSummaryOnlyOnOverflowEvenWhenSomeAdditionalSamplesFit()
+    {
+        SubjectDescriptor descriptor = SubjectTestData.Descriptor();
+        SubjectDescriptor summary = descriptor with { StratifiedSections = [] };
+        int boundary = SubjectEvidence.Sources(summary).Count;
+        string complete = SubjectCatalogPrompt.Build(descriptor);
+        int budget = CountChatTokens(complete);
+
+        string exact = OnnxClassifierGenerator.FitPromptToTokenBudget(complete, budget, CountChatTokens,
+                                                                      TakePromptTokens, true, boundary);
+        string compact = OnnxClassifierGenerator.FitPromptToTokenBudget(complete, budget - 1, CountChatTokens,
+                                                                        TakePromptTokens, true, boundary);
+
+        Assert.Equal(complete, exact);
+        Assert.Equal(SubjectCatalogPrompt.Build(summary), compact);
+        Assert.True(CountChatTokens(compact) < budget - 1);
+    }
+
+    [Fact]
+    public void Phi3RetryCountsFeedbackAndOnlyListsTheKeysStillVisible()
+    {
+        string instructions = SubjectResponseGenerator.RetryInstruction + "Correct source_1. Allowed keys ";
+        const string small = """{"evidenceSources":{"source-1":"Pump"}}""";
+        const string large = """{"evidenceSources":{"source-1":"Pump","source-2":"Pipes","source-3":"Valves"}}""";
+        string expected = ClassifierPromptEvidence.Compose(instructions + """["source-1"]""", small);
+        string prompt = ClassifierPromptEvidence.Compose(instructions + """["source-1","source-2","source-3"]""", large);
+        int budget = CountChatTokens(expected);
+
+        string result = OnnxClassifierGenerator.FitPromptToTokenBudget(prompt, budget, CountChatTokens,
+                                                                       TakePromptTokens, preserveSourceKeys: true);
+
+        Assert.Equal(expected, result);
+        Assert.Throws<InvalidOperationException>(() =>
+            OnnxClassifierGenerator.FitPromptToTokenBudget(prompt, budget - 1, CountChatTokens,
+                                                           TakePromptTokens, preserveSourceKeys: true));
+    }
+
     [Fact]
     public void OversizedAssignmentPromptKeepsInstructionsAndValidJsonEvidence()
     {

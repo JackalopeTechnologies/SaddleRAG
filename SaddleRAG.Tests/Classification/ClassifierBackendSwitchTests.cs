@@ -10,6 +10,8 @@ using System.Text.Json;
 using SaddleRAG.Core.Enums;
 using SaddleRAG.Core.Models;
 using SaddleRAG.Ingestion.Classification;
+using SaddleRAG.Ingestion.Subjects;
+using SaddleRAG.Tests.Subjects;
 
 #endregion
 
@@ -42,7 +44,71 @@ public sealed class ClassifierBackendSwitchTests
             TestContext.Current.CancellationToken);
     }
 
+    [Fact]
+    public async Task SubjectGenerationPreservesTheSummaryBoundaryThroughTheNativeQueueAndRetry()
+    {
+        var inner = new RecordingGenerator();
+        using var serialized = new SerializedClassifierGenerator(inner);
+        var native = new OnnxLlmClassifier(serialized, NullLogger<OnnxLlmClassifier>.Instance);
+        var selector = new ClassifierBackendSwitch(native, new FakeClassifier(), new FakeOllamaProbe(),
+            NullLogger<ClassifierBackendSwitch>.Instance);
+        SubjectDescriptor descriptor = SubjectTestData.Descriptor();
+        int expected = SubjectEvidence.Sources(descriptor with { StratifiedSections = [] }).Count;
+        string prompt = SubjectCatalogPrompt.Build(descriptor);
+
+        string label = await SubjectResponseGenerator.GenerateValidatedAsync<Dictionary<string, string>, string>(
+            selector, prompt, response => response["label"], TestContext.Current.CancellationToken,
+            SubjectResponseSchema.Catalog(descriptor), descriptor);
+
+        Assert.Equal("Pump", label);
+        Assert.True(expected < SubjectEvidence.Sources(descriptor).Count);
+        Assert.Equal([expected, expected], inner.SourceCounts);
+        Assert.Equal(prompt, inner.Prompts[0]);
+        Assert.StartsWith(SubjectResponseGenerator.RetryInstruction, inner.Prompts[1], StringComparison.Ordinal);
+        Assert.EndsWith(prompt, inner.Prompts[1], StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task SubjectSummaryBoundaryLeavesTheOtherBackendSchemaIntact()
+    {
+        var other = Substitute.For<ILlmClassifier, IStructuredClassifierTextGenerator>();
+        var structured = (IStructuredClassifierTextGenerator)other;
+        var selector = new ClassifierBackendSwitch(NewOnnxClassifier(), other, new FakeOllamaProbe(),
+            NullLogger<ClassifierBackendSwitch>.Instance, ClassifierBackendNames.Ollama);
+        SubjectDescriptor descriptor = SubjectTestData.Descriptor();
+        string prompt = SubjectCatalogPrompt.Build(descriptor);
+        JsonElement schema = SubjectResponseSchema.Catalog(descriptor);
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        structured.GenerateAsync(prompt, schema, ct).Returns("""{"label":"Pump"}""");
+
+        string label = await SubjectResponseGenerator.GenerateValidatedAsync<Dictionary<string, string>, string>(
+            selector, prompt, response => response["label"], ct, schema, descriptor);
+
+        Assert.Equal("Pump", label);
+        await structured.Received(1).GenerateAsync(prompt, schema, ct);
+    }
+
     #region Fakes
+
+    private sealed class RecordingGenerator : IClassifierGenerator, ISubjectPromptGenerator
+    {
+        public string ModelId => "recording";
+        public List<int> SourceCounts { get; } = [];
+        public List<string> Prompts { get; } = [];
+
+        public Task<string> GenerateAsync(string prompt, CancellationToken ct = default) =>
+            throw new InvalidOperationException("Missing summary boundary.");
+
+        public Task<string> GenerateSubjectAsync(string prompt, JsonElement schema, int summarySourceCount,
+                                                  CancellationToken ct)
+        {
+            ct.ThrowIfCancellationRequested();
+            SourceCounts.Add(summarySourceCount);
+            Prompts.Add(prompt);
+            return Task.FromResult(Prompts.Count == 1 ? string.Empty : """{"label":"Pump"}""");
+        }
+    }
+
 
     private sealed class FakeClassifier : ILlmClassifier
     {

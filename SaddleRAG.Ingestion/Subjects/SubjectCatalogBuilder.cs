@@ -88,7 +88,8 @@ public sealed class SubjectCatalogBuilder
                                                    prompt,
                                                    response => ValidateProposals(response, descriptor),
                                                    ct,
-                                                   SubjectResponseSchema.Catalog(descriptor));
+                                                   SubjectResponseSchema.Catalog(descriptor),
+                                                   descriptor);
             var selections = new List<SubjectSelection>();
             foreach(ValidatedProposal proposal in proposals)
             {

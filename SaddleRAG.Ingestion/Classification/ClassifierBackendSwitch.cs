@@ -25,7 +25,7 @@ namespace SaddleRAG.Ingestion.Classification;
 ///     <see langword="volatile" /> ensures the new value is visible to all
 ///     threads immediately.
 /// </summary>
-public sealed class ClassifierBackendSwitch : ILlmClassifier, IStructuredClassifierTextGenerator
+public sealed class ClassifierBackendSwitch : ILlmClassifier, IStructuredClassifierTextGenerator, ISubjectPromptGenerator
 {
     /// <summary>
     ///     Initializes a new <see cref="ClassifierBackendSwitch" /> with the configured backend.
@@ -151,9 +151,27 @@ public sealed class ClassifierBackendSwitch : ILlmClassifier, IStructuredClassif
     {
         ArgumentException.ThrowIfNullOrEmpty(prompt);
         if (mActive is not IClassifierTextGenerator generator)
-            throw new InvalidOperationException("The active classifier backend does not support structured subject generation.");
+            throw new InvalidOperationException(UnsupportedGeneratorMessage);
         return generator.GenerateAsync(prompt, ct);
     }
+
+    Task<string> ISubjectPromptGenerator.GenerateSubjectAsync(string prompt, System.Text.Json.JsonElement schema,
+                                                             int summarySourceCount, CancellationToken ct)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(prompt);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(summarySourceCount);
+        Task<string> result = mActive switch
+        {
+            ISubjectPromptGenerator bounded => bounded.GenerateSubjectAsync(prompt, schema, summarySourceCount, ct),
+            IStructuredClassifierTextGenerator structured => structured.GenerateAsync(prompt, schema, ct),
+            IClassifierTextGenerator generator => generator.GenerateAsync(prompt, ct),
+            _ => throw new InvalidOperationException(UnsupportedGeneratorMessage)
+        };
+        return result;
+    }
+
+    private const string UnsupportedGeneratorMessage =
+        "The active classifier backend does not support structured subject generation.";
 
     private const string OllamaNotReachableMessage = "Cannot switch to Ollama classifier: Ollama is not reachable. Install and run Ollama from https://ollama.com, then retry.";
 
