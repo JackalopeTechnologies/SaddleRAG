@@ -7,8 +7,7 @@
 # Linux-side tooling (the build-linux CI job runs ubuntu-latest, which is
 # also Ubuntu 24.04). The trade-off is that Ubuntu Noble shipped the
 # glibc time_t64 transition, which renamed libasound2 -> libasound2t64;
-# the package list below reflects that. PowerShell ships from the
-# ubuntu/24.04 Microsoft package repo rather than the debian/12 one.
+# the package list below reflects that.
 
 # ── Stage 1: build ───────────────────────────────────────────────────────────
 FROM mcr.microsoft.com/dotnet/sdk:10.0-noble AS build
@@ -29,14 +28,12 @@ RUN grep -Fq "\"SaddleRAG.Mcp/${VERSION}\"" /app/publish/SaddleRAG.Mcp.deps.json
 # ── Stage 2: runtime ─────────────────────────────────────────────────────────
 FROM mcr.microsoft.com/dotnet/aspnet:10.0-noble AS runtime
 
-# Playwright / Chromium system dependencies + PowerShell (for playwright.ps1)
+# Playwright / Chromium and PowerShell runtime dependencies.
 # libasound2t64 (not libasound2) — Ubuntu Noble's time_t64 transition.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
         curl \
-        wget \
-        gnupg \
-        apt-transport-https \
+        ca-certificates \
         libatk1.0-0 \
         libatk-bridge2.0-0 \
         libcups2 \
@@ -53,12 +50,12 @@ RUN apt-get update \
         libasound2t64 \
         xvfb \
         fonts-liberation \
-    && wget -q https://packages.microsoft.com/config/ubuntu/24.04/packages-microsoft-prod.deb -O /tmp/packages-microsoft-prod.deb \
-    && dpkg -i /tmp/packages-microsoft-prod.deb \
-    && rm /tmp/packages-microsoft-prod.deb \
-    && apt-get update \
-    && apt-get install -y --no-install-recommends powershell \
     && rm -rf /var/lib/apt/lists/*
+
+# Use the PowerShell tool already shipped by the .NET SDK for both the
+# build-time install and the service's missing-browser recovery path.
+COPY --from=build /usr/share/powershell /usr/share/powershell
+ENV PATH="/usr/share/powershell:${PATH}"
 
 WORKDIR /app
 COPY --from=build /app/publish .
