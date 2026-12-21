@@ -71,6 +71,32 @@ public sealed class OnnxClassifierGeneratorContractTests
         Assert.Equal(retry, generator.GetPromptTokenBudget(SubjectResponseGenerator.RetryInstruction));
     }
 
+    [Fact]
+    public void OnlyPhi3DirectMlReleasesTheNativeSessionAtTheGenerationLimit()
+    {
+        var settings = new OnnxSettings();
+        ClassifierModelEntry directMl = settings.ClassifierModels.Single(entry => entry.Name == OnnxSettings.Phi3MiniDirectMlName);
+        Assert.False(OnnxClassifierGenerator.ShouldReleaseSession(directMl, 127));
+        Assert.True(OnnxClassifierGenerator.ShouldReleaseSession(directMl, 128));
+        Assert.True(OnnxClassifierGenerator.ShouldReleaseSession(directMl, 129));
+        foreach (ClassifierModelEntry entry in settings.ClassifierModels.Where(entry => entry != directMl))
+            Assert.False(OnnxClassifierGenerator.ShouldReleaseSession(entry, 128));
+
+        directMl.RepoId = "another/model";
+        Assert.False(OnnxClassifierGenerator.ShouldReleaseSession(directMl, 128));
+    }
+
+    [Fact]
+    public void DisposalPreventsLazyReloadAndRepeatedDisposalIsSafe()
+    {
+        var settings = new OnnxSettings();
+        using var generator = new OnnxClassifierGenerator("model", settings.GetActiveClassifierModel(), null, settings);
+        generator.Dispose();
+        generator.Dispose();
+
+        Assert.Throws<ObjectDisposedException>(generator.EnsureLoaded);
+    }
+
     [Theory]
     [InlineData(0, 1)]
     [InlineData(2000, 0)]
