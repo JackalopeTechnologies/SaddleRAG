@@ -10,7 +10,7 @@ namespace SaddleRAG.Ingestion.Subjects;
 /// <summary>Versioned prompt for catalog discovery and reconciliation.</summary>
 public static class SubjectCatalogPrompt
 {
-    public const string PromptVersion = "subject-catalog-v6";
+    public const string PromptVersion = "subject-catalog-v7";
 
     public static string Build(SubjectDescriptor descriptor)
     {

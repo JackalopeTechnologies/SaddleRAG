@@ -93,6 +93,9 @@ internal static class ClassifierPromptEvidence
     private const string MissingSourcesMessage = "The subject prompt must include evidence sources.";
     private const string InsufficientBudgetMessage =
         "The classifier input limit cannot fit the instructions, descriptor, catalog and one complete source.";
-    private const string StartMarker = "\n--- BEGIN SADDLERAG STRUCTURED EVIDENCE ---\n";
-    private const string EndMarker = "\n--- END SADDLERAG STRUCTURED EVIDENCE ---";
+
+    // Phi-3 copies product names from these boundaries into unrelated labels.
+    // Keep them neutral. Product names supplied by the document stay intact.
+    private const string StartMarker = "\n--- BEGIN STRUCTURED EVIDENCE ---\n";
+    private const string EndMarker = "\n--- END STRUCTURED EVIDENCE ---";
 }
