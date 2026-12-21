@@ -31,9 +31,7 @@ public static class SubjectCatalogPrompt
                                       Name what the document is about. A label such as 'Instruction Manual' or 'Datasheet' alone does not name a subject.
                                       Aliases must be alternative names for the same subject, not broader categories or related products. Use [] when none apply.
                                       Include confidence between 0 and 1 for every concept. Do not assign identifiers or edit any other document's subjects.
-                                      For each concept, evidence must contain 1 to {{SubjectClassificationLimits.MaxEvidenceCount}} distinct keys from evidenceSources, such as "source-1".
-                                      Select the excerpts that support the subject. Copy only their keys into evidence; the application will copy the source text.
-                                      Put the most descriptive supporting excerpt first; its exact source text becomes the catalog description. Do not write a separate description.
+                                      {{smEvidenceInstructions}}
                                       Return exactly one JSON object with this shape:
                                       {"concepts":[{"label":"subject name","aliases":[],"confidence":0.95,"evidence":["source-1"]}]}
                                       Do not use Markdown, XML tags, or commentary. End the response immediately after the closing brace.
@@ -41,4 +39,32 @@ public static class SubjectCatalogPrompt
                                       """;
         return ClassifierPromptEvidence.Compose(instructions, evidence);
     }
+
+    // Phi-3 sometimes continues a sequence of source keys past the available excerpts
+    // or the citation limit. Ask for the strongest choice on its one corrective attempt.
+    internal static string ForPhi3Retry(string prompt)
+    {
+        string result = prompt;
+        // Only the trusted instructions may change. A manual can contain the same words.
+        if (ClassifierPromptEvidence.TrySplit(prompt, out string prefix, out string evidence, out string suffix) &&
+            prefix.Contains(smEvidenceInstructions, StringComparison.Ordinal))
+        {
+            string instructions = prefix.Replace(smEvidenceInstructions, SingleEvidenceInstructions, StringComparison.Ordinal);
+            result = string.Concat(instructions, evidence, suffix);
+        }
+
+        return result;
+    }
+
+    private static readonly string smEvidenceInstructions = $$"""
+        For each concept, evidence must contain 1 to {{SubjectClassificationLimits.MaxEvidenceCount}} distinct keys from evidenceSources, such as "source-1".
+        Select the excerpts that support the subject. Copy only their keys into evidence; the application will copy the source text.
+        Put the most descriptive supporting excerpt first; its exact source text becomes the catalog description. Do not write a separate description.
+        """;
+
+    private const string SingleEvidenceInstructions = """
+        For each concept choose ONE supporting excerpt from evidenceSources. Put exactly ONE key in the evidence array. Never list a sequence of keys.
+        Copy its key exactly. The application will copy the source text.
+        Choose the most descriptive supporting excerpt; its exact source text becomes the catalog description. Do not write a separate description.
+        """;
 }

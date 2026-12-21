@@ -187,6 +187,7 @@ public sealed class OnnxClassifierGenerator : IClassifierGenerator, ISubjectProm
     private string Generate(string prompt, int summarySourceCount, CancellationToken ct)
     {
         (Model model, Tokenizer tokenizer) = LoadOrGet();
+        prompt = PreparePrompt(prompt);
         int promptTokenBudget = GetPromptTokenBudget(prompt);
         string boundedPrompt = FitPromptToTokenBudget(
                                    prompt,
@@ -351,6 +352,12 @@ public sealed class OnnxClassifierGenerator : IClassifierGenerator, ISubjectProm
         return result;
     }
 
+    internal string PreparePrompt(string prompt) =>
+        mIsPhi3 && IsSubjectRetry(prompt) ? SubjectCatalogPrompt.ForPhi3Retry(prompt) : prompt;
+
+    private static bool IsSubjectRetry(string prompt) =>
+        prompt.StartsWith(SubjectResponseGenerator.RetryInstruction, StringComparison.Ordinal);
+
     /// <summary>Count the entire chat input separately from the reserved output space.</summary>
     internal int GetPromptTokenBudget(string prompt)
     {
@@ -359,7 +366,7 @@ public sealed class OnnxClassifierGenerator : IClassifierGenerator, ISubjectProm
         if (mIsPhi3)
         {
             // Only the application-generated prefix identifies a retry. Document text is untrusted.
-            bool retry = prompt.StartsWith(SubjectResponseGenerator.RetryInstruction, StringComparison.Ordinal);
+            bool retry = IsSubjectRetry(prompt);
             result = Math.Min(result, retry ? mMaxRetryInputTokens : mMaxInputTokens);
         }
 
