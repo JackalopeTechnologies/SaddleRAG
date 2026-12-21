@@ -88,7 +88,7 @@ internal static partial class SubjectEvidence
     private const string UnsupportedQuotation =
         "Subject evidence must quote text from the current document descriptor. Do not paraphrase or quote catalog descriptions.";
     private const string ExactKeyInstruction =
-        "Copy supporting keys exactly, including the hyphen and digits. Do not change their spelling or punctuation.";
+        "Copy supporting keys exactly, including the hyphen and digits. Do not change their spelling or punctuation. Return only the JSON object. Start with { and end with }. Do not add a note.";
 
     [GeneratedRegex(@"\Asource[-_ ]?[0-9]{1,3}\z", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex SourceKeyPattern();

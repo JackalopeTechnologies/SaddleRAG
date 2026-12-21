@@ -86,7 +86,7 @@ public sealed class SubjectCatalogBuilder
                 await SubjectResponseGenerator.GenerateValidatedAsync<SubjectCatalogResponse,
                     IReadOnlyList<ValidatedProposal>>(mGenerator,
                                                    prompt,
-                                                   response => ValidateProposals(response, descriptor),
+                                                   response => ValidateProposals(response, descriptor, concepts),
                                                    ct,
                                                    SubjectResponseSchema.Catalog(descriptor),
                                                    descriptor);
@@ -95,7 +95,7 @@ public sealed class SubjectCatalogBuilder
             {
                 string subjectId = ReconcileProposal(concepts, proposal.Concept);
                 if (selections.Any(selection => selection.SubjectId.Equals(subjectId, StringComparison.Ordinal)))
-                    throw new InvalidDataException("A document cannot select the same subject more than once.");
+                    throw new InvalidDataException(DuplicateSubjectMessage);
                 selections.Add(new SubjectSelection
                                    {
                                        SubjectId = subjectId,
@@ -145,8 +145,10 @@ public sealed class SubjectCatalogBuilder
         return result;
     }
 
-    private static IReadOnlyList<ValidatedProposal> ValidateProposals(SubjectCatalogResponse response,
-                                                                   SubjectDescriptor descriptor)
+    private static IReadOnlyList<ValidatedProposal> ValidateProposals(
+        SubjectCatalogResponse response,
+        SubjectDescriptor descriptor,
+        IReadOnlyList<SubjectConcept> concepts)
     {
         if (response.Concepts is not { Count: > 0 })
             throw new InvalidDataException("The subject catalog response did not contain any concepts.");
@@ -154,7 +156,28 @@ public sealed class SubjectCatalogBuilder
             throw new InvalidDataException("The subject catalog response contains too many concepts for one document.");
 
         var result = response.Concepts.Select(proposal => ValidateProposal(proposal, descriptor)).ToList();
+        if (result.Count > 1)
+            ValidateDistinctSubjects(concepts, result);
+
         return result;
+    }
+
+    private static void ValidateDistinctSubjects(IReadOnlyList<SubjectConcept> concepts,
+                                                 IReadOnlyList<ValidatedProposal> proposals)
+    {
+        // A later label can refer to an alias introduced earlier in this answer.
+        // Preview the same matches as reconciliation, without consuming IDs or
+        // modifying the catalog if the generator has to retry.
+        var preview = concepts.ToList();
+        var selected = new HashSet<int>();
+        foreach(ValidatedProposal proposal in proposals)
+        {
+            int index = ResolveSubjectIndex(preview, proposal.Concept.Label);
+            if (!selected.Add(index))
+                throw new InvalidDataException(DuplicateSubjectCorrection);
+            if (index == preview.Count)
+                preview.Add(proposal.Concept);
+        }
     }
 
     private static ValidatedProposal ValidateProposal(SubjectConceptResponse? proposal,
@@ -186,16 +209,23 @@ public sealed class SubjectCatalogBuilder
 
     private string ReconcileProposal(List<SubjectConcept> concepts, SubjectConcept proposal)
     {
-        IReadOnlyList<int> matches = FindSemanticMatches(concepts, proposal.Label);
-        if (matches.Count > 1)
-            throw new InvalidDataException("The subject classifier returned a concept that ambiguously matches multiple published concepts.");
+        int index = ResolveSubjectIndex(concepts, proposal.Label);
 
         // Discovery can add a subject, but cannot rewrite an existing subject's meaning.
         // Model-supplied identifiers and aliases are never authority to replace a concept.
-        if (matches.Count == 0)
+        if (index == concepts.Count)
             concepts.Add(proposal with { Id = mIdGenerator.CreateId() });
-        string result = matches.Count == 0 ? concepts[^1].Id : concepts[matches[0]].Id;
-        return result;
+        return concepts[index].Id;
+    }
+
+    // An unmatched subject would be appended at the end of the catalog.
+    private static int ResolveSubjectIndex(IReadOnlyList<SubjectConcept> concepts, string label)
+    {
+        IReadOnlyList<int> matches = FindSemanticMatches(concepts, label);
+        if (matches.Count > 1)
+            throw new InvalidDataException("The subject classifier returned a concept that ambiguously matches multiple published concepts.");
+
+        return matches.Count == 0 ? concepts.Count : matches[0];
     }
 
     private static IReadOnlyList<int> FindSemanticMatches(IReadOnlyList<SubjectConcept> concepts,
@@ -253,6 +283,10 @@ public sealed class SubjectCatalogBuilder
 
     private static SubjectConcept CloneConcept(SubjectConcept concept) =>
         concept with { Aliases = CanonicalAliases(concept.Aliases) };
+
+    private const string DuplicateSubjectMessage = "A document cannot select the same subject more than once.";
+    private const string DuplicateSubjectCorrection =
+        "A document cannot select the same subject more than once. Return only the single main subject with one supporting evidence key.";
 
     private sealed record SubjectCatalogResponse
     {
