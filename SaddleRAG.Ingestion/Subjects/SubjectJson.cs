@@ -51,6 +51,29 @@ internal static class SubjectJson
         return JsonSerializer.Serialize(value, smOptions);
     }
 
+    internal static bool IsCompleteFencedObject(string response)
+    {
+        ReadOnlySpan<char> text = response.AsSpan().Trim();
+        bool complete = false;
+        if (text.StartsWith(CodeFence, StringComparison.Ordinal) &&
+            text.EndsWith(CodeFence, StringComparison.Ordinal) && text.Contains('\n'))
+        {
+            try
+            {
+                // Use the same framing and root-object rules as final validation.
+                // Never discard text already generated after a wrapper.
+                _ = Deserialize<JsonElement>(response);
+                complete = true;
+            }
+            catch (InvalidDataException)
+            {
+                complete = false;
+            }
+        }
+
+        return complete;
+    }
+
     private static string NormalizeFraming(string value)
     {
         string result = value.Trim();

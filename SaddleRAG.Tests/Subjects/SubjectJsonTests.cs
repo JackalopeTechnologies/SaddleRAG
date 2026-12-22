@@ -12,6 +12,22 @@ namespace SaddleRAG.Tests.Subjects;
 public sealed class SubjectJsonTests
 {
     [Theory]
+    [InlineData(" ```json\n{\"value\":true}\n```\n", true)]
+    [InlineData("```\r\n{\"nested\":{\"value\":\"} and ```\"}}\r\n```", true)]
+    [InlineData("```json\n{\"value\":true}\n```\nNote: more", false)]
+    [InlineData("Preface\n```json\n{\"value\":true}\n```", false)]
+    [InlineData("```json\n{\"value\":true}\n", false)]
+    [InlineData("```json\n{\"value\":\n```", false)]
+    [InlineData("```json\n[]\n```", false)]
+    [InlineData("```json\n{}{}\n```", false)]
+    [InlineData("```text\n{}\n```", false)]
+    [InlineData("```", false)]
+    public void FencedGenerationCanStopOnlyAfterOneCompleteJsonObject(string reply, bool expected)
+    {
+        Assert.Equal(expected, SubjectJson.IsCompleteFencedObject(reply));
+    }
+
+    [Theory]
     [InlineData("{\"value\":\"accepted\"}")]
     [InlineData("```json\n{\"value\":\"accepted\"}\n```")]
     [InlineData("```\n{\"value\":\"accepted\"}\n```")]
