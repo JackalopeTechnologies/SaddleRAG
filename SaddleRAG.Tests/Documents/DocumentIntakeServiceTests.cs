@@ -102,6 +102,96 @@ public sealed class DocumentIntakeServiceTests
         Assert.DoesNotContain("TEASER_MARKER", content, StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData("<p>150g</p>", "150g")]
+    [InlineData("<p><a href='next.htm'>Encoder connector pin assignment</a></p>", "Encoder connector pin assignment")]
+    public async Task MadCapTopicKeepsShortAndLinkedContentWithoutSiblingFontDownloads(string body, string expected)
+    {
+        string html = $$"""
+            <html><head><title>Outer help</title></head><body>
+                <p>Open topic with navigation</p>
+                <div role="main" id="mc-main-content">
+                    <h1>Specification</h1>
+                    {{body}}
+                    <script>tracking()</script>
+                </div>
+                <div class="hidden"><p><a href="Flexo-Medium.ttf">Flexo-Medium.ttf</a></p></div>
+                <article><p>{{new string('X', 300)}}</p></article>
+            </body></html>
+            """;
+
+        DocumentIntakeResult result = await ReadHtmlAsync(html);
+
+        Assert.True(result.Succeeded);
+        Assert.Equal("Specification", result.Title);
+        Assert.Equal($"# Specification\n\n{expected}", Assert.Single(result.Sections).Content);
+    }
+
+    [Theory]
+    [InlineData("<p><img class='MCPopupThumbnail' src='../Images/EC-PX front.png'></p>", "../Images/EC-PX front.png")]
+    [InlineData("<p><img class='MCPopupThumbnail' src='diagram.png' alt='Encoder inputs'></p>", "Encoder inputs")]
+    [InlineData("<p>Controls <img class='MCPopupThumbnail' src='diagram.png' alt='ESD warning'></p>", "Controls ESD warning")]
+    [InlineData("<p>Wiring</p><p><img class='MCPopupThumbnail' src='unlabelled.png'></p>", "Wiring")]
+    [InlineData("<p>Cycle<img class='MCHelpControl_Image_Icon' alt='Closed'></p>", "Cycle")]
+    [InlineData("<p><img class='MCPopupThumbnail' src='data:image/png;base64,AAAA'></p>", "")]
+    [InlineData("<p><img class='MCPopupThumbnail' src='https://example.com/file.jpg'></p>", "")]
+    public async Task MadCapDiagramsRetainDescriptionsAndLocalReferences(string body, string expected)
+    {
+        string html = $"""
+            <div role="main" id="mc-main-content"><h2>Diagram</h2>{body}</div>
+            <p>Download fonts</p>
+            """;
+
+        DocumentIntakeResult result = await ReadHtmlAsync(html);
+
+        string content = string.IsNullOrEmpty(expected) ? "## Diagram" : $"## Diagram\n\n{expected}";
+        Assert.Equal(content, Assert.Single(result.Sections).Content);
+    }
+
+    [Fact]
+    public async Task BlankMadCapTopicWithDocumentTitleUsesOnlyThatTitle()
+    {
+        const string html = """
+            <html><head><title>r_npa_dsp_file</title></head><body>
+                <div id="mc-main-content" role="main"> </div>
+                <p>Open topic with navigation</p>
+            </body></html>
+            """;
+
+        DocumentIntakeResult result = await ReadHtmlAsync(html);
+
+        Assert.Equal("r_npa_dsp_file", result.Title);
+        Assert.Equal("# r_npa_dsp_file", Assert.Single(result.Sections).Content);
+    }
+
+    [Fact]
+    public async Task EmptyMadCapTopicCannotPublishHiddenSiblingLinks()
+    {
+        const string html = """
+            <div id="mc-main-content" role="main"><script>ignored()</script></div>
+            <div class="hidden"><p><a href="Flexo.otf">Flexo.otf</a></p></div>
+            """;
+
+        DocumentIntakeResult result = await ReadHtmlAsync(html);
+
+        Assert.False(result.Succeeded);
+        Assert.Equal(DocumentIntakeReasonCodes.EmptyContent, result.ReasonCode);
+    }
+
+    [Fact]
+    public async Task MainRoleAloneDoesNotOverrideOrdinaryHtmlSelection()
+    {
+        string html = $$"""
+            <div role="main"><p>Short teaser</p></div>
+            <article><h1>Actual guide</h1><p>{{new string('Z', 300)}}</p></article>
+            """;
+
+        DocumentIntakeResult result = await ReadHtmlAsync(html);
+
+        Assert.Equal("Actual guide", result.Title);
+        Assert.DoesNotContain("Short teaser", Assert.Single(result.Sections).Content, StringComparison.Ordinal);
+    }
+
     private static async Task<DocumentIntakeResult> ReadHtmlAsync(string html)
     {
         var service = new DocumentIntakeService(Substitute.For<IDoclingClient>());

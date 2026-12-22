@@ -201,6 +201,7 @@ public sealed class SubjectCatalogBuilderTests
         Assert.Equal(SubjectCatalogPrompt.Build(descriptor), generator.Prompts[0]);
         string retry = generator.Prompts[1];
         Assert.Contains("source_3", retry, StringComparison.Ordinal);
+        Assert.Contains("Start with { and end with }.", retry, StringComparison.Ordinal);
         Assert.Contains("""["source-1","source-2","source-3"]""", retry, StringComparison.Ordinal);
         Assert.DoesNotContain("source-4", retry, StringComparison.Ordinal);
         Assert.Equal(descriptor.Summary, Assert.Single(result.Concepts).Description);
@@ -229,6 +230,62 @@ public sealed class SubjectCatalogBuilderTests
         Assert.DoesNotContain(untrusted, generator.Prompts[1], StringComparison.Ordinal);
         Assert.DoesNotContain(untrusted, failure.Message, StringComparison.Ordinal);
         Assert.Empty(repository.Inserted);
+    }
+
+    [Theory]
+    [InlineData("EtherCAT Node States")]
+    [InlineData("  ethercat node states  ")]
+    [InlineData("Node status")]
+    public async Task DuplicateSubjectOrAliasRetriesWithoutLeakingNamesOrConsumingIds(string secondLabel)
+    {
+        string duplicate = SubjectJson.Serialize(new
+        {
+            Concepts = new[]
+            {
+                new { Label = "EtherCAT Node States", Aliases = new[] { "Node status" }, Confidence = 0.98f, Evidence = new[] { "source-1" } },
+                new { Label = secondLabel, Aliases = Array.Empty<string>(), Confidence = 0.95f, Evidence = new[] { "source-2" } }
+            }
+        });
+        var generator = new ScriptedSubjectGenerator(duplicate, Proposal("Corrected label"));
+        var builder = new SubjectCatalogBuilder(generator, new SequenceSubjectIdGenerator("only-id"),
+            new FixedSubjectTimeProvider());
+        var repository = new InMemorySubjectCatalogRepository();
+
+        SubjectCatalogRecord catalog = await builder.ReconcileAsync(repository, LibraryId, "scan-duplicate",
+            [SubjectTestData.Descriptor()], TestContext.Current.CancellationToken);
+
+        Assert.Equal(2, generator.Prompts.Count);
+        Assert.Contains("single main subject", generator.Prompts[1], StringComparison.Ordinal);
+        SubjectConcept subject = Assert.Single(catalog.Concepts);
+        Assert.Equal("only-id", subject.Id);
+        Assert.Equal("Corrected label", subject.Label);
+        Assert.Single(repository.Inserted);
+    }
+
+    [Fact]
+    public async Task RepeatedSelectionsOfAPublishedSubjectAndAliasStillFailAfterOneCorrection()
+    {
+        SubjectCatalogRecord existing = SubjectTestData.Catalog();
+        var repository = new InMemorySubjectCatalogRepository();
+        repository.Seed(existing with { Concepts = [existing.Concepts[0] with { Aliases = ["Pump circuit"] }] });
+        string duplicate = SubjectJson.Serialize(new
+        {
+            Concepts = new[]
+            {
+                new { Label = existing.Concepts[0].Label, Confidence = 0.98f, Evidence = new[] { "source-1" } },
+                new { Label = "Pump circuit", Confidence = 0.95f, Evidence = new[] { "source-2" } }
+            }
+        });
+        var generator = new ScriptedSubjectGenerator(duplicate, duplicate);
+        var builder = new SubjectCatalogBuilder(generator, new SequenceSubjectIdGenerator(), new FixedSubjectTimeProvider());
+
+        InvalidDataException error = await Assert.ThrowsAsync<InvalidDataException>(() =>
+            builder.ReconcileAsync(repository, LibraryId, "scan-duplicate",
+                [SubjectTestData.Descriptor()], TestContext.Current.CancellationToken));
+
+        Assert.Contains("same subject", error.Message, StringComparison.Ordinal);
+        Assert.Equal(2, generator.Prompts.Count);
+        Assert.Single(repository.Inserted);
     }
 
     private static string Proposal(string label, string description = "Hydraulic pump service.") =>

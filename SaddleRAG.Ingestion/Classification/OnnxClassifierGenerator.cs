@@ -225,6 +225,7 @@ public sealed class OnnxClassifierGenerator : IClassifierGenerator, ISubjectProm
         using var tokenizerStream = tokenizer.CreateStream();
         var builder = new StringBuilder();
         int generated = 0;
+        bool stopOnFencedObject = mIsPhi3 && IsSubjectRetry(prompt);
 
         while (!generator.IsDone() && generated < mEntry.MaxOutputTokens && !ct.IsCancellationRequested)
         {
@@ -241,6 +242,11 @@ public sealed class OnnxClassifierGenerator : IClassifierGenerator, ISubjectProm
                 builder.Length = completeJsonEnd;
                 break;
             }
+
+            // A complete fenced object is already an accepted reply. Stop a
+            // Phi-3 retry there before it starts generating a separate note.
+            if (stopOnFencedObject && SubjectJson.IsCompleteFencedObject(generatedText))
+                break;
 
             int stopIndex = generatedText.IndexOf(mEntry.Stop, StringComparison.Ordinal);
             if (stopIndex >= 0)

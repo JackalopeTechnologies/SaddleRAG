@@ -11,7 +11,7 @@ namespace SaddleRAG.Ingestion.Subjects;
 /// <summary>Versioned prompt for assigning stable catalog identifiers.</summary>
 public static class SubjectClassificationPrompt
 {
-    public const string PromptVersion = "subject-assignment-v7";
+    public const string PromptVersion = "subject-assignment-v8";
 
     public static string Build(SubjectDescriptor descriptor, SubjectCatalogRecord catalog)
     {
